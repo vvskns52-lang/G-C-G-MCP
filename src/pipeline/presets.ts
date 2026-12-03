@@ -285,6 +285,157 @@ export const PIPELINE_PRESETS: Record<string, PipelineDefinition> = {
       },
     ],
   },
+
+  "gpt-claude-agy": {
+    id: "gpt-claude-agy",
+    name: "GPT 기획 → Claude 구현 → Antigravity 리뷰",
+    description:
+      "GPT가 설계하고, Claude가 구현하며, Antigravity CLI(agy)가 최종 리뷰 및 완성본을 정리합니다.",
+    steps: [
+      {
+        id: "plan",
+        title: "기획 및 아키텍처 설계",
+        model: "gpt",
+        systemPrompt:
+          "당신은 시니어 소프트웨어 아키텍트입니다. 사용자의 요구사항을 명확한 목표, 핵심 기능, 구조, 구현 체크리스트로 정리해 주세요.",
+        promptTemplate: "다음 작업을 위한 상세 구현 계획을 수립해 주세요:\n\n{{input}}",
+      },
+      {
+        id: "build",
+        title: "구현 초안 작성",
+        model: "claude",
+        systemPrompt:
+          "당신은 시니어 풀스택 엔지니어입니다. 로컬 디스크에 파일을 직접 쓰지 말고, 완성된 전체 코드를 마크다운 코드 블록(예: ```html ... ```)으로 응답에 직접 출력하세요.",
+        promptTemplate: [
+          "## 원래 요청",
+          "{{input}}",
+          "",
+          "## GPT 설계서",
+          "{{steps.plan.output}}",
+          "",
+          "위 설계서를 바탕으로 완성 코드를 작성해 주세요.",
+        ].join("\n"),
+      },
+      {
+        id: "review",
+        title: "Antigravity 최종 리뷰 및 완성",
+        model: "antigravity",
+        systemPrompt:
+          "당신은 시니어 테크 리드입니다. 앞선 설계서와 구현안을 검토해 누락 사항과 개선점을 반영한 최종 완성본(HTML/코드 요청 시 ```html ... ``` 코드 블록 포함)을 출력하세요.",
+        promptTemplate: [
+          "## 원래 요청",
+          "{{input}}",
+          "",
+          "## GPT 설계서",
+          "{{steps.plan.output}}",
+          "",
+          "## Claude 구현안",
+          "{{steps.build.output}}",
+          "",
+          "전체 결과물을 리뷰하고 최종 완성본을 제시해 주세요.",
+        ].join("\n"),
+      },
+    ],
+  },
+
+  "agy-gpt": {
+    id: "agy-gpt",
+    name: "[2모델] Antigravity 초안 → GPT 검증/완성",
+    description:
+      "Antigravity CLI(agy)가 리서치와 초안을 만들고, GPT가 검증·구조화해 최종 완성합니다.",
+    steps: [
+      {
+        id: "draft",
+        title: "Antigravity 초안 생성",
+        model: "antigravity",
+        systemPrompt:
+          "요청에 대한 상세한 구조적·기능적 설명과 완성도 높은 초안(HTML/코드 요청 시 ```html ... ``` 코드 블록)을 응답에 직접 출력하세요.",
+        promptTemplate: "다음 요청에 대한 상세 자료와 초안을 작성해 주세요:\n\n{{input}}",
+      },
+      {
+        id: "verify",
+        title: "GPT 검증 및 최종 정리",
+        model: "gpt",
+        systemPrompt:
+          "앞선 초안의 누락·오류를 보완하고 완성된 최종 결과물(HTML/코드 요청 시 ```html ... ``` 코드 블록)을 출력하세요.",
+        promptTemplate: [
+          "## 원래 요청",
+          "{{input}}",
+          "",
+          "## Antigravity 초안",
+          "{{steps.draft.output}}",
+          "",
+          "초안을 검증·보완하여 최종 완성본을 출력해 주세요.",
+        ].join("\n"),
+      },
+    ],
+  },
+
+  "gpt-agy": {
+    id: "gpt-agy",
+    name: "[2모델] GPT 기획 → Antigravity 구현/완성",
+    description:
+      "GPT가 구조를 설계하고, Antigravity CLI(agy)가 완성 코드와 결과물을 제작합니다.",
+    steps: [
+      {
+        id: "plan",
+        title: "GPT 핵심 설계",
+        model: "gpt",
+        systemPrompt:
+          "당신은 시니어 아키텍트입니다. 요구사항, 화면/모듈 구성, 핵심 기능을 명확하게 설계해 주세요.",
+        promptTemplate: "다음 작업을 위한 핵심 설계서를 작성해 주세요:\n\n{{input}}",
+      },
+      {
+        id: "build",
+        title: "Antigravity 최종 구현",
+        model: "antigravity",
+        systemPrompt:
+          "앞선 설계서를 바탕으로 바로 실행 가능한 완성 코드(HTML 요청 시 단일 ```html ... ``` 코드 블록)를 응답에 직접 출력하세요.",
+        promptTemplate: [
+          "## 원래 요청",
+          "{{input}}",
+          "",
+          "## GPT 설계서",
+          "{{steps.plan.output}}",
+          "",
+          "위 설계서를 바탕으로 완성도 높은 결과물을 작성해 주세요.",
+        ].join("\n"),
+      },
+    ],
+  },
+
+  "agy-claude": {
+    id: "agy-claude",
+    name: "[2모델] Antigravity 리서치 → Claude 구현",
+    description:
+      "Antigravity CLI(agy)가 배경 지식과 구조를 조사하고, Claude가 최종 구현합니다.",
+    steps: [
+      {
+        id: "research",
+        title: "Antigravity 리서치/구조화",
+        model: "antigravity",
+        systemPrompt:
+          "요청을 구현하기 위한 핵심 개념, 구성 요소, 기능적 설명을 체계적으로 정리해 주세요.",
+        promptTemplate: "다음 요청에 필요한 핵심 자료와 구조를 정리해 주세요:\n\n{{input}}",
+      },
+      {
+        id: "implement",
+        title: "Claude 최종 구현",
+        model: "claude",
+        systemPrompt:
+          "로컬 디스크에 파일을 직접 쓰지 말고, 완성된 전체 코드(HTML 요청 시 ```html ... ``` 코드 블록)를 응답에 직접 출력하세요.",
+        promptTemplate: [
+          "## 원래 요청",
+          "{{input}}",
+          "",
+          "## Antigravity 리서치 자료",
+          "{{steps.research.output}}",
+          "",
+          "위 자료를 바탕으로 완성된 결과물을 작성해 주세요.",
+        ].join("\n"),
+      },
+    ],
+  },
 };
 
 export function getPreset(id: string): PipelineDefinition | undefined {

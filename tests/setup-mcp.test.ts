@@ -63,11 +63,23 @@ describe("setupCliMcpConfigs", () => {
       projectDir,
     });
 
-    expect(results.map((r) => r.target)).toEqual(["claude", "gemini", "codex", "local"]);
+    expect(results.map((r) => r.target)).toEqual([
+      "claude",
+      "gemini",
+      "codex",
+      "antigravity",
+      "local",
+    ]);
     expect(results[0].action).toBe("updated");
     expect(results[1].action).toBe("created");
     expect(results[2].action).toBe("created");
     expect(results[3].action).toBe("created");
+    expect(results[4].action).toBe("created");
+
+    const agyJson = JSON.parse(
+      await readFile(path.join(homeDir, ".gemini", "config", "mcp_config.json"), "utf8")
+    );
+    expect(agyJson.mcpServers["gcg-shared-context"].command).toBe("node");
 
     const claudeJson = JSON.parse(await readFile(path.join(homeDir, ".claude.json"), "utf8"));
     expect(claudeJson.theme).toBe("dark");

@@ -1,4 +1,4 @@
-export type ModelId = "gpt" | "claude" | "gemini";
+export type ModelId = "gpt" | "claude" | "gemini" | "antigravity";
 
 export interface ProviderRunOptions {
   /** Working directory for the CLI subprocess */

@@ -1,3 +1,4 @@
+import { AntigravityCliProvider } from "./antigravity.js";
 import { ClaudeCliProvider } from "./claude.js";
 import { CodexCliProvider } from "./codex.js";
 import { GeminiCliProvider } from "./gemini.js";
@@ -8,6 +9,7 @@ export function createDefaultProviders(): Record<ModelId, ModelProvider> {
     gpt: new CodexCliProvider(),
     claude: new ClaudeCliProvider(),
     gemini: new GeminiCliProvider(),
+    antigravity: new AntigravityCliProvider(),
   };
 }
 
@@ -18,10 +20,12 @@ export async function checkAllProviders(
     providers.gpt.healthCheck(),
     providers.claude.healthCheck(),
     providers.gemini.healthCheck(),
+    providers.antigravity.healthCheck(),
   ]);
 }
 
 export * from "./types.js";
+export { AntigravityCliProvider } from "./antigravity.js";
 export { ClaudeCliProvider } from "./claude.js";
 export { CodexCliProvider } from "./codex.js";
 export { GeminiCliProvider } from "./gemini.js";

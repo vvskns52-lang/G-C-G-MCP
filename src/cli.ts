@@ -140,14 +140,20 @@ program
   )
   .option(
     "-t, --targets <list>",
-    "등록 대상 (쉼표 구분: claude,gemini,codex,local)",
-    "claude,gemini,codex,local"
+    "등록 대상 (쉼표 구분: claude,gemini,codex,antigravity,local)",
+    "claude,gemini,codex,antigravity,local"
   )
   .option("-n, --server-name <name>", "등록할 MCP 서버 이름", "gcg-shared-context")
   .option("--context-dir <dir>", "공유 컨텍스트 저장 디렉터리")
   .option("--dry-run", "실제 파일을 수정하지 않고 변경 대상만 미리 확인합니다.", false)
   .action(async (opts) => {
-    const validTargets = new Set<SetupTarget>(["claude", "gemini", "codex", "local"]);
+    const validTargets = new Set<SetupTarget>([
+      "claude",
+      "gemini",
+      "codex",
+      "antigravity",
+      "local",
+    ]);
     const parsedTargets = String(opts.targets)
       .split(",")
       .map((s) => s.trim().toLowerCase())
@@ -155,7 +161,9 @@ program
 
     for (const t of parsedTargets) {
       if (!validTargets.has(t)) {
-        console.error(`❌ 알 수 없는 대상입니다: "${t}" (가능: claude, gemini, codex, local)`);
+        console.error(
+          `❌ 알 수 없는 대상입니다: "${t}" (가능: claude, gemini, codex, antigravity, local)`
+        );
         process.exit(1);
       }
     }

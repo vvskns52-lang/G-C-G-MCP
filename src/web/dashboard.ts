@@ -286,12 +286,14 @@ export function getDashboardHtml(): string {
             <div class="checkbox-group">
               <label><input type="checkbox" class="cmp-model" value="gpt" checked /> GPT (Codex CLI)</label>
               <label><input type="checkbox" class="cmp-model" value="claude" checked /> Claude (Claude CLI)</label>
-              <label><input type="checkbox" class="cmp-model" value="gemini" checked /> Gemini (Gemini CLI)</label>
+              <label><input type="checkbox" class="cmp-model" value="gemini" /> Gemini (Gemini CLI)</label>
+              <label><input type="checkbox" class="cmp-model" value="antigravity" checked /> Antigravity (agy CLI)</label>
             </div>
           </div>
           <div class="col">
             <label for="synthesizeBy">최종 종합(Synthesis) 담당 모델</label>
             <select id="synthesizeBy">
+              <option value="antigravity">Antigravity(agy)가 비교 후 최종 종합</option>
               <option value="gemini">Gemini가 비교 후 최종 종합</option>
               <option value="claude">Claude가 비교 후 최종 종합</option>
               <option value="gpt">GPT가 비교 후 최종 종합</option>

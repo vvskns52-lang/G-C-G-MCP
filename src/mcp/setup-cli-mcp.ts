@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-export type SetupTarget = "claude" | "gemini" | "codex" | "local";
+export type SetupTarget = "claude" | "gemini" | "codex" | "antigravity" | "local";
 
 export interface SetupMcpOptions {
   /** Home directory override (useful for testing) */
@@ -13,7 +13,7 @@ export interface SetupMcpOptions {
   serverName?: string;
   /** Shared context storage directory */
   contextDir?: string;
-  /** Targets to configure (default: all four) */
+  /** Targets to configure (default: all) */
   targets?: SetupTarget[];
   /** Preview changes without writing files */
   dryRun?: boolean;
@@ -128,6 +128,7 @@ export async function setupCliMcpConfigs(
     "claude",
     "gemini",
     "codex",
+    "antigravity",
     "local",
   ];
   const dryRun = Boolean(options.dryRun);
@@ -162,6 +163,16 @@ export async function setupCliMcpConfigs(
       results.push({ target, filePath, action });
     } else if (target === "gemini") {
       const filePath = path.join(homeDir, ".gemini", "settings.json");
+      const action = await upsertJsonMcpConfig(
+        filePath,
+        "mcpServers",
+        serverName,
+        entry,
+        dryRun
+      );
+      results.push({ target, filePath, action });
+    } else if (target === "antigravity") {
+      const filePath = path.join(homeDir, ".gemini", "config", "mcp_config.json");
       const action = await upsertJsonMcpConfig(
         filePath,
         "mcpServers",
