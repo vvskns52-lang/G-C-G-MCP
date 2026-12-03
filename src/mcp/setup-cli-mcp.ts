@@ -212,3 +212,53 @@ export async function setupCliMcpConfigs(
 
   return results;
 }
+
+/**
+ * Syncs an arbitrary map of MCP server configs (e.g. from mcp.config.json)
+ * to Claude, Gemini, Antigravity, and Codex CLI config files.
+ */
+export async function syncServersToCliConfigs(
+  servers: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>,
+  options: { homeDir?: string; targets?: Array<Exclude<SetupTarget, "local">> } = {}
+): Promise<SetupTargetResult[]> {
+  const homeDir = options.homeDir ?? os.homedir();
+  const targets = options.targets ?? ["claude", "gemini", "codex", "antigravity"];
+  const results: SetupTargetResult[] = [];
+
+  for (const [serverName, cfg] of Object.entries(servers)) {
+    const entry = {
+      command: cfg.command,
+      args: cfg.args ?? [],
+      env: cfg.env ?? {},
+    };
+
+    for (const target of targets) {
+      if (target === "claude") {
+        const filePath = path.join(homeDir, ".claude.json");
+        const action = await upsertJsonMcpConfig(filePath, "mcpServers", serverName, entry, false);
+        results.push({ target, filePath, action });
+      } else if (target === "gemini") {
+        const filePath = path.join(homeDir, ".gemini", "settings.json");
+        const action = await upsertJsonMcpConfig(filePath, "mcpServers", serverName, entry, false);
+        results.push({ target, filePath, action });
+      } else if (target === "antigravity") {
+        const filePath = path.join(homeDir, ".gemini", "config", "mcp_config.json");
+        const action = await upsertJsonMcpConfig(filePath, "mcpServers", serverName, entry, false);
+        results.push({ target, filePath, action });
+      } else if (target === "codex") {
+        const filePath = path.join(homeDir, ".codex", "config.toml");
+        const existingRaw = await readFileIfExists(filePath);
+        const updated = upsertCodexTomlMcp(existingRaw ?? "", serverName, entry);
+        await mkdir(path.dirname(filePath), { recursive: true });
+        await writeFile(filePath, updated, "utf8");
+        results.push({
+          target,
+          filePath,
+          action: existingRaw === null ? "created" : "updated",
+        });
+      }
+    }
+  }
+
+  return results;
+}

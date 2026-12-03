@@ -2,7 +2,30 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
-import { ParallelCompareEngine, type CompareModelOutcome, type CompareRunResult } from "../pipeline/compare.js";
+import {
+  EXTERNAL_MCP_CATALOG,
+  getExternalMcpTemplate,
+  readLocalMcpConfig,
+  writeLocalMcpConfig,
+} from "../mcp/catalog.js";
+import { McpClientManager } from "../mcp/client-manager.js";
+import { syncServersToCliConfigs } from "../mcp/setup-cli-mcp.js";
+import {
+  ParallelCompareEngine,
+  type CompareModelOutcome,
+  type CompareRunResult,
+} from "../pipeline/compare.js";
+import {
+  CriticLoopEngine,
+  type CriticLoopResult,
+  type CriticLoopRound,
+} from "../pipeline/critic-loop.js";
+import {
+  DivideConquerEngine,
+  type DivideConquerResult,
+  type SubtaskOutcome,
+  type SubtaskSpec,
+} from "../pipeline/divide-conquer.js";
 import { PipelineEngine } from "../pipeline/engine.js";
 import { getPreset, listPresets } from "../pipeline/presets.js";
 import type { PipelineRunResult, StepExecutionResult } from "../pipeline/types.js";
@@ -14,17 +37,21 @@ export interface WebServerOptions {
   host?: string;
   runsDir?: string;
   contextDir?: string;
+  projectDir?: string;
 }
 
 interface JobState {
   id: string;
-  type: "pipeline" | "compare";
+  type: "pipeline" | "compare" | "critic-loop" | "divide-conquer";
   status: "running" | "completed" | "failed";
   statusMessage: string;
   startedAt: number;
   steps?: StepExecutionResult[];
   outcomes?: CompareModelOutcome[];
-  result?: PipelineRunResult | CompareRunResult;
+  rounds?: CriticLoopRound[];
+  subtasks?: SubtaskSpec[];
+  subtaskOutcomes?: SubtaskOutcome[];
+  result?: PipelineRunResult | CompareRunResult | CriticLoopResult | DivideConquerResult;
   htmlArtifactUrl?: string;
   error?: string;
 }
@@ -75,11 +102,15 @@ export function extractHtmlBlock(texts: string[]): string | null {
 }
 
 export function createWebDashboardServer(options: WebServerOptions = {}): http.Server {
-  const runsDir = path.resolve(options.runsDir ?? ".gcg-runs");
-  const contextDir = path.resolve(options.contextDir ?? ".gcg-context");
+  const projectDir = path.resolve(options.projectDir ?? process.cwd());
+  const runsDir = path.resolve(options.runsDir ?? path.join(projectDir, ".gcg-runs"));
+  const contextDir = path.resolve(options.contextDir ?? path.join(projectDir, ".gcg-context"));
+  const mcpConfigPath = path.join(projectDir, "mcp.config.json");
 
   const pipelineEngine = new PipelineEngine();
   const compareEngine = new ParallelCompareEngine();
+  const criticLoopEngine = new CriticLoopEngine();
+  const divideConquerEngine = new DivideConquerEngine();
   const jobs = new Map<string, JobState>();
 
   const server = http.createServer(async (req, res) => {
@@ -116,13 +147,12 @@ export function createWebDashboardServer(options: WebServerOptions = {}): http.S
         return;
       }
 
-      // Start Pipeline (async job by default to prevent browser/HTTP timeouts)
+      // 1. Sequential Pipeline
       if (req.method === "POST" && pathname === "/api/pipeline/run") {
         const body = await readJsonBody<{
           task?: string;
           presetId?: string;
           dryRun?: boolean;
-          sync?: boolean;
         }>(req);
 
         if (!body.task?.trim()) {
@@ -132,15 +162,6 @@ export function createWebDashboardServer(options: WebServerOptions = {}): http.S
         const preset = getPreset(body.presetId || "plan-build-review");
         if (!preset) {
           sendJson(res, 400, { error: `Unknown preset "${body.presetId}"` });
-          return;
-        }
-
-        if (body.sync) {
-          const result = await pipelineEngine.run(preset, body.task, {
-            outputDir: runsDir,
-            dryRun: Boolean(body.dryRun),
-          });
-          sendJson(res, 200, result);
           return;
         }
 
@@ -187,29 +208,17 @@ export function createWebDashboardServer(options: WebServerOptions = {}): http.S
         return;
       }
 
-      // Start Parallel Compare (async job by default)
+      // 2. Parallel Compare
       if (req.method === "POST" && pathname === "/api/compare/run") {
         const body = await readJsonBody<{
           prompt?: string;
           models?: ModelId[];
           synthesizeBy?: ModelId | "none";
           dryRun?: boolean;
-          sync?: boolean;
         }>(req);
 
         if (!body.prompt?.trim()) {
           sendJson(res, 400, { error: "prompt is required" });
-          return;
-        }
-
-        if (body.sync) {
-          const result = await compareEngine.run(body.prompt, {
-            models: body.models,
-            synthesizeBy: body.synthesizeBy,
-            outputDir: runsDir,
-            dryRun: Boolean(body.dryRun),
-          });
-          sendJson(res, 200, result);
           return;
         }
 
@@ -257,6 +266,229 @@ export function createWebDashboardServer(options: WebServerOptions = {}): http.S
           });
 
         sendJson(res, 202, { jobId });
+        return;
+      }
+
+      // 3. Critic-Fixer Loop (Build -> Score -> Auto-Fix)
+      if (req.method === "POST" && pathname === "/api/critic-loop/run") {
+        const body = await readJsonBody<{
+          task?: string;
+          builderModel?: ModelId;
+          criticModel?: ModelId;
+          threshold?: number;
+          maxRounds?: number;
+          dryRun?: boolean;
+        }>(req);
+
+        if (!body.task?.trim()) {
+          sendJson(res, 400, { error: "task is required" });
+          return;
+        }
+
+        const jobId = randomUUID();
+        const job: JobState = {
+          id: jobId,
+          type: "critic-loop",
+          status: "running",
+          statusMessage: "자동 검수·수정 루프 시작 중...",
+          startedAt: Date.now(),
+          rounds: [],
+        };
+        jobs.set(jobId, job);
+
+        void criticLoopEngine
+          .run(body.task, {
+            builderModel: body.builderModel,
+            criticModel: body.criticModel,
+            threshold: body.threshold,
+            maxRounds: body.maxRounds,
+            outputDir: runsDir,
+            dryRun: Boolean(body.dryRun),
+            onProgress: (msg, rounds) => {
+              job.statusMessage = msg;
+              job.rounds = [...rounds];
+            },
+          })
+          .then(async (result) => {
+            job.result = result;
+            job.rounds = result.rounds;
+            const html = extractHtmlBlock([result.finalOutput]);
+            if (html && result.reportPath) {
+              const htmlPath = path.join(path.dirname(result.reportPath), "output.html");
+              await writeFile(htmlPath, html, "utf8");
+              job.htmlArtifactUrl = `/runs/${encodeURIComponent(result.runId)}/output.html`;
+            }
+            job.status = "completed";
+            job.statusMessage = `완료: 최종 ${result.finalScore}점 (${result.passed ? "PASS" : "최대 라운드 도달"}, ${(result.totalDurationMs / 1000).toFixed(1)}s)`;
+          })
+          .catch((err) => {
+            job.status = "failed";
+            job.error = err instanceof Error ? err.message : String(err);
+            job.statusMessage = `오류: ${job.error}`;
+          });
+
+        sendJson(res, 202, { jobId });
+        return;
+      }
+
+      // 4. Divide & Conquer (Planner -> Parallel Workers -> Integrator)
+      if (req.method === "POST" && pathname === "/api/divide-conquer/run") {
+        const body = await readJsonBody<{
+          task?: string;
+          plannerModel?: ModelId;
+          integratorModel?: ModelId;
+          availableWorkers?: ModelId[];
+          dryRun?: boolean;
+        }>(req);
+
+        if (!body.task?.trim()) {
+          sendJson(res, 400, { error: "task is required" });
+          return;
+        }
+
+        const jobId = randomUUID();
+        const job: JobState = {
+          id: jobId,
+          type: "divide-conquer",
+          status: "running",
+          statusMessage: "작업 분해 및 병렬 분업 시작 중...",
+          startedAt: Date.now(),
+          subtasks: [],
+          subtaskOutcomes: [],
+        };
+        jobs.set(jobId, job);
+
+        void divideConquerEngine
+          .run(body.task, {
+            plannerModel: body.plannerModel,
+            integratorModel: body.integratorModel,
+            availableWorkers: body.availableWorkers,
+            outputDir: runsDir,
+            dryRun: Boolean(body.dryRun),
+            onProgress: (msg, subtasks, outcomes) => {
+              job.statusMessage = msg;
+              if (subtasks) job.subtasks = subtasks;
+              if (outcomes) job.subtaskOutcomes = outcomes;
+            },
+          })
+          .then(async (result) => {
+            job.result = result;
+            job.subtasks = result.subtasks;
+            job.subtaskOutcomes = result.outcomes;
+            const html = extractHtmlBlock([
+              ...result.outcomes.map((o) => o.output),
+              result.integratedOutput,
+            ]);
+            if (html && result.reportPath) {
+              const htmlPath = path.join(path.dirname(result.reportPath), "output.html");
+              await writeFile(htmlPath, html, "utf8");
+              job.htmlArtifactUrl = `/runs/${encodeURIComponent(result.runId)}/output.html`;
+            }
+            job.status = "completed";
+            job.statusMessage = `분업 및 최종 통합 완료 (${(result.totalDurationMs / 1000).toFixed(1)}s)`;
+          })
+          .catch((err) => {
+            job.status = "failed";
+            job.error = err instanceof Error ? err.message : String(err);
+            job.statusMessage = `오류: ${job.error}`;
+          });
+
+        sendJson(res, 202, { jobId });
+        return;
+      }
+
+      // 5. External MCP Tool Hub APIs
+      if (req.method === "GET" && pathname === "/api/mcp/servers") {
+        const config = await readLocalMcpConfig(mcpConfigPath);
+        sendJson(res, 200, {
+          catalog: EXTERNAL_MCP_CATALOG.map(({ id, name, description, category, requiresEnv }) => ({
+            id,
+            name,
+            description,
+            category,
+            requiresEnv,
+          })),
+          configured: config.servers,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/mcp/servers/add") {
+        const body = await readJsonBody<{
+          templateId?: string;
+          env?: Record<string, string>;
+          custom?: { name: string; command: string; args?: string[]; env?: Record<string, string> };
+        }>(req);
+
+        const config = await readLocalMcpConfig(mcpConfigPath);
+
+        if (body.templateId) {
+          const tpl = getExternalMcpTemplate(body.templateId);
+          if (!tpl) {
+            sendJson(res, 400, { error: `Unknown MCP template "${body.templateId}"` });
+            return;
+          }
+          config.servers[tpl.id] = tpl.buildConfig(projectDir, body.env);
+        } else if (body.custom?.name && body.custom?.command) {
+          config.servers[body.custom.name] = {
+            command: body.custom.command,
+            args: body.custom.args ?? [],
+            env: body.custom.env,
+          };
+        } else {
+          sendJson(res, 400, { error: "templateId or custom server config is required" });
+          return;
+        }
+
+        await writeLocalMcpConfig(mcpConfigPath, config);
+        sendJson(res, 200, { message: "MCP 서버가 mcp.config.json에 추가되었습니다.", configured: config.servers });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/mcp/servers/remove") {
+        const body = await readJsonBody<{ name?: string }>(req);
+        if (!body.name) {
+          sendJson(res, 400, { error: "name is required" });
+          return;
+        }
+        const config = await readLocalMcpConfig(mcpConfigPath);
+        delete config.servers[body.name];
+        await writeLocalMcpConfig(mcpConfigPath, config);
+        sendJson(res, 200, { message: `"${body.name}" 제거됨`, configured: config.servers });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/mcp/servers/test") {
+        const body = await readJsonBody<{ name?: string }>(req);
+        if (!body.name) {
+          sendJson(res, 400, { error: "name is required" });
+          return;
+        }
+        const config = await readLocalMcpConfig(mcpConfigPath);
+        const serverCfg = config.servers[body.name];
+        if (!serverCfg) {
+          sendJson(res, 404, { error: `Server "${body.name}" is not configured` });
+          return;
+        }
+
+        const manager = new McpClientManager();
+        try {
+          await manager.connect(body.name, serverCfg);
+          const tools = await manager.listTools(body.name);
+          sendJson(res, 200, { name: body.name, ok: true, tools });
+        } finally {
+          await manager.closeAll();
+        }
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/mcp/servers/sync") {
+        const config = await readLocalMcpConfig(mcpConfigPath);
+        const results = await syncServersToCliConfigs(config.servers);
+        sendJson(res, 200, {
+          message: `${Object.keys(config.servers).length}개 MCP 서버를 모든 CLI(Claude, Codex, Gemini, Antigravity)에 동기화했습니다.`,
+          results,
+        });
         return;
       }
 
@@ -401,7 +633,6 @@ export function createWebDashboardServer(options: WebServerOptions = {}): http.S
     }
   });
 
-  // Disable request timeout for long-running sync requests
   server.requestTimeout = 0;
   return server;
 }
