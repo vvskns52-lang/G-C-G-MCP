@@ -289,7 +289,7 @@ export function getDashboardHtml(): string {
 
         <div class="row">
           <label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer;">
-            <input type="checkbox" id="compareDryRun" checked /> Dry-Run (CLI 없이 UI 테스트)
+            <input type="checkbox" id="compareDryRun" /> Dry-Run (CLI 없이 UI 테스트)
           </label>
           <button class="btn-primary" id="runCompareBtn">병렬 비교 실행</button>
           <span class="status-msg" id="compareStatus"></span>
@@ -312,7 +312,7 @@ export function getDashboardHtml(): string {
 
         <div class="row">
           <label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--text);cursor:pointer;">
-            <input type="checkbox" id="pipelineDryRun" checked /> Dry-Run (CLI 없이 UI 테스트)
+            <input type="checkbox" id="pipelineDryRun" /> Dry-Run (CLI 없이 UI 테스트)
           </label>
           <button class="btn-primary" id="runPipelineBtn">파이프라인 실행</button>
           <span class="status-msg" id="pipelineStatus"></span>
@@ -422,14 +422,31 @@ export function getDashboardHtml(): string {
       \`;
     }
 
+    function formatFetchError(err) {
+      const msg = err && err.message ? err.message : String(err);
+      if (msg.includes("Failed to fetch") || msg.includes("NetworkError")) {
+        return "웹 서버(npm run web)에 연결할 수 없습니다. CMD 창에서 npm run web이 실행 중인지 확인하고 F5로 새로고침해 주세요.";
+      }
+      return msg;
+    }
+
     async function pollJob(jobId, onUpdate) {
+      let consecutiveErrors = 0;
       while (true) {
-        const res = await fetch("/api/jobs/" + encodeURIComponent(jobId));
-        if (!res.ok) throw new Error("작업 상태를 불러오지 못했습니다.");
-        const job = await res.json();
-        onUpdate(job);
-        if (job.status === "completed") return job;
-        if (job.status === "failed") throw new Error(job.error || "실행 실패");
+        try {
+          const res = await fetch("/api/jobs/" + encodeURIComponent(jobId));
+          if (!res.ok) throw new Error("작업 상태를 불러오지 못했습니다.");
+          consecutiveErrors = 0;
+          const job = await res.json();
+          onUpdate(job);
+          if (job.status === "completed") return job;
+          if (job.status === "failed") throw new Error(job.error || "실행 실패");
+        } catch (err) {
+          consecutiveErrors++;
+          if (consecutiveErrors >= 3) {
+            throw err;
+          }
+        }
         await new Promise((r) => setTimeout(r, 1500));
       }
     }
@@ -492,7 +509,7 @@ export function getDashboardHtml(): string {
         synthArea.innerHTML = synthHtml;
         status.textContent = finalJob.statusMessage;
       } catch (err) {
-        status.textContent = "오류: " + err.message;
+        status.textContent = "오류: " + formatFetchError(err);
       } finally {
         btn.disabled = false;
       }
@@ -538,7 +555,7 @@ export function getDashboardHtml(): string {
 
         status.textContent = finalJob.statusMessage;
       } catch (err) {
-        status.textContent = "오류: " + err.message;
+        status.textContent = "오류: " + formatFetchError(err);
       } finally {
         btn.disabled = false;
       }
