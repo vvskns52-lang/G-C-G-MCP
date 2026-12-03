@@ -1,33 +1,26 @@
 @echo off
-chcp 65001 >nul
-title G-C-G-MCP Studio (Update & Start)
+title G-C-G-MCP Studio (Update and Start)
 cd /d "%~dp0"
 
 echo ==================================================
-echo   G-C-G-MCP Studio — 최신 업데이트 후 실행
+echo   G-C-G-MCP Studio - Update and Start
 echo ==================================================
 echo.
 
-echo [1/3] GitHub 최신 코드 받는 중 (git pull)...
+echo [1/3] Pulling latest code from GitHub...
 git pull
-if errorlevel 1 (
-  echo ⚠️ git pull 중 문제가 발생했습니다. 기존 코드로 계속 진행합니다.
-)
 
-echo.
-echo [2/3] 의존성 확인 및 빌드 중...
+echo [2/3] Installing dependencies and building...
 call npm install
 call npm run build
 if errorlevel 1 (
-  echo ❌ 빌드 실패! 위 오류 메시지를 확인해 주세요.
+  echo [ERROR] Build failed. Check the message above.
   pause
   exit /b 1
 )
 
-echo.
-echo [3/3] 웹 대시보드 실행 중...
-echo 🌐 잠시 후 브라우저가 자동으로 열립니다 (http://127.0.0.1:3333)
-echo 💡 사용하시는 동안 이 창을 닫지 마세요.
+echo [3/3] Starting web server at http://127.0.0.1:3333 ...
+echo Keep this window open while using the dashboard.
 echo.
 
 start "" cmd /c "timeout /t 2 /nobreak >nul && start http://127.0.0.1:3333"

@@ -1,4 +1,17 @@
+import { listPresets } from "../pipeline/presets.js";
+
+function escapeHtmlServer(str: string): string {
+  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
 export function getDashboardHtml(): string {
+  const initialPresetOptions = listPresets()
+    .map(
+      (p) =>
+        `<option value="${escapeHtmlServer(p.id)}">${escapeHtmlServer(p.name)} (${escapeHtmlServer(p.id)})</option>`
+    )
+    .join("");
+
   return `<!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -305,7 +318,7 @@ export function getDashboardHtml(): string {
       <div class="card">
         <h2>역할 분담 파이프라인</h2>
         <label for="presetSelect">파이프라인 프리셋</label>
-        <select id="presetSelect"></select>
+        <select id="presetSelect">${initialPresetOptions}</select>
 
         <label for="pipelineTask">수행할 작업</label>
         <textarea id="pipelineTask" placeholder="예: TypeScript로 웹훅 모니터링 CLI 도구 설계 및 초안 작성"></textarea>
