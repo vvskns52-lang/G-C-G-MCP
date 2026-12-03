@@ -1,0 +1,28 @@
+{
+  "id": "content-studio",
+  "name": "Gemini 트렌드 조사 → Claude 초안 집필 → GPT 편집/SEO 최적화",
+  "description": "블로그 글, 유튜브 스크립트, 기술 아티클 제작에 활용할 수 있는 커스텀 파이프라인 예시입니다.",
+  "steps": [
+    {
+      "id": "research",
+      "title": "주제 분석 및 핵심 포인트 도출",
+      "model": "gemini",
+      "systemPrompt": "당신은 콘텐츠 리서처입니다. 독자가 궁금해할 핵심 질문 5가지, 흥미로운 사례, 차별화 포인트를 정리해 주세요.",
+      "promptTemplate": "다음 주제로 콘텐츠를 만들려고 합니다. 핵심 리서치 노트를 작성해 주세요:\n\n{{input}}"
+    },
+    {
+      "id": "draft",
+      "title": "가독성 높은 본문 초안 작성",
+      "model": "claude",
+      "systemPrompt": "당신은 전문 테크 라이터입니다. 리서치 노트를 바탕으로 자연스럽고 몰입감 있는 한국어 초안을 작성해 주세요.",
+      "promptTemplate": "## 주제\n{{input}}\n\n## Gemini 리서치 노트\n{{steps.research.output}}\n\n위 내용을 바탕으로 매력적인 초안을 작성해 주세요."
+    },
+    {
+      "id": "polish",
+      "title": "최종 편집 및 제목/요약 최적화",
+      "model": "gpt",
+      "systemPrompt": "당신은 수석 에디터입니다. 초안의 논리 흐름을 다듬고 클릭을 유도하는 제목 후보 3개, 3줄 요약, 최종 완성본을 제공해 주세요.",
+      "promptTemplate": "## 주제\n{{input}}\n\n## Claude 초안\n{{steps.draft.output}}\n\n초안을 다듬고 제목 후보 3개와 최종본을 출력해 주세요."
+    }
+  ]
+}

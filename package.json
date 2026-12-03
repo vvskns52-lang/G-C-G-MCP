@@ -11,6 +11,9 @@
     "dev": "tsx src/cli.ts",
     "doctor": "tsx src/cli.ts doctor",
     "setup-mcp": "tsx src/cli.ts setup-mcp",
+    "web": "tsx src/cli.ts web",
+    "compare": "tsx src/cli.ts compare",
+    "example:mcp": "tsx examples/mcp-workflow-demo.ts",
     "mcp-server": "tsx src/mcp/shared-context-server.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"

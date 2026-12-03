@@ -74,6 +74,33 @@ npm run dev -- run "TypeScript로 간단한 웹훅 모니터 만들어줘" --pre
 
 실행 결과는 `.gcg-runs/<timestamp>_<preset>/` 폴더에 단계별 `.md` 파일과 통합 `report.md`로 저장됩니다.
 
+### 커스텀 파이프라인 JSON으로 실행
+`examples/custom-pipeline.json`처럼 나만의 역할 분담 파이프라인을 JSON으로 만들어 실행할 수 있습니다.
+```bash
+npm run dev -- run "MCP로 AI 3대장 연결하는 법" --pipeline-file examples/custom-pipeline.json
+```
+
+### 병렬 비교 & 합의 모드 (`compare`)
+같은 질문을 GPT, Claude, Gemini에 동시에 보내고 결과를 비교·종합합니다.
+```bash
+npm run compare -- "Next.js vs Remix 중 1인 SaaS에 추천 스택은?" --synthesize gemini
+# CLI 없이 테스트:
+npm run compare -- "테스트 질문" --dry-run
+```
+
+### 웹 대시보드 UI (`web`)
+브라우저에서 병렬 비교, 파이프라인 실행, MCP 공유 컨텍스트 조회/저장, 과거 리포트를 한눈에 관리합니다.
+```bash
+npm run web
+# 브라우저에서 http://127.0.0.1:3333 접속
+```
+
+### MCP 활용 예제 스크립트 실행
+```bash
+npm run build
+npm run example:mcp
+```
+
 ---
 
 ## 3. 내장 MCP 서버 한 번에 자동 등록 (`setup-mcp`)

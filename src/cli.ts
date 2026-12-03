@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-import { access } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
 import { McpClientManager } from "./mcp/client-manager.js";
 import { setupCliMcpConfigs, type SetupTarget } from "./mcp/setup-cli-mcp.js";
 import { startSharedContextServer } from "./mcp/shared-context-server.js";
+import { ParallelCompareEngine } from "./pipeline/compare.js";
 import { PipelineEngine } from "./pipeline/engine.js";
 import { getPreset, listPresets } from "./pipeline/presets.js";
-import { checkAllProviders } from "./providers/index.js";
+import type { PipelineDefinition } from "./pipeline/types.js";
+import { checkAllProviders, type ModelId } from "./providers/index.js";
+import { startWebDashboard } from "./web/server.js";
 
 const program = new Command();
 
@@ -52,12 +55,20 @@ program
   .description("역할 분담 파이프라인을 실행합니다.")
   .argument("<task>", "수행할 작업 내용")
   .option("-p, --preset <id>", "파이프라인 프리셋 ID", "plan-build-review")
+  .option("-f, --pipeline-file <path>", "커스텀 파이프라인 JSON 파일 경로")
   .option("-o, --output-dir <dir>", "결과 리포트 저장 경로", ".gcg-runs")
   .option("--dry-run", "실제 CLI 호출 없이 파이프라인 흐름을 시뮬레이션합니다.", false)
   .option("--mcp-config <file>", "연결할 MCP 설정 파일 경로", "mcp.config.json")
   .option("--timeout <sec>", "단계별 타임아웃(초)", "300")
   .action(async (task: string, opts) => {
-    const preset = getPreset(opts.preset);
+    let preset: PipelineDefinition | undefined;
+    if (opts.pipelineFile) {
+      const raw = await readFile(path.resolve(opts.pipelineFile), "utf8");
+      preset = JSON.parse(raw) as PipelineDefinition;
+    } else {
+      preset = getPreset(opts.preset);
+    }
+
     if (!preset) {
       console.error(`❌ 알 수 없는 프리셋입니다: "${opts.preset}"`);
       console.error(`   "npm run dev -- presets" 로 사용 가능한 프리셋을 확인하세요.`);
@@ -172,6 +183,90 @@ program
       console.log(`  [${badge}] ${r.target.padEnd(7)} → ${r.filePath}`);
     }
     console.log("\n💡 참고: 최초 실행 전 'npm run build'로 dist/를 빌드해 두세요.\n");
+  });
+
+program
+  .command("compare")
+  .description("같은 질문을 GPT, Claude, Gemini에 병렬로 보내고 답변을 비교·종합합니다.")
+  .argument("<prompt>", "세 모델에 동시에 물어볼 질문")
+  .option("-m, --models <list>", "참여 모델 (쉼표 구분: gpt,claude,gemini)", "gpt,claude,gemini")
+  .option("-s, --synthesize <model>", "최종 종합 모델 (gpt|claude|gemini|none)", "gemini")
+  .option("-o, --output-dir <dir>", "결과 리포트 저장 경로", ".gcg-runs")
+  .option("--dry-run", "실제 CLI 호출 없이 시뮬레이션합니다.", false)
+  .option("--mcp-config <file>", "연결할 MCP 설정 파일 경로", "mcp.config.json")
+  .option("--timeout <sec>", "모델별 타임아웃(초)", "300")
+  .action(async (prompt: string, opts) => {
+    const models = String(opts.models)
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean) as ModelId[];
+
+    const mcpManager = new McpClientManager();
+    let sharedContextServer: string | undefined;
+    try {
+      const configPath = path.resolve(opts.mcpConfig);
+      await access(configPath);
+      const connected = await mcpManager.loadFromConfigFile(configPath);
+      if (connected.includes("gcg-shared-context")) {
+        sharedContextServer = "gcg-shared-context";
+      }
+    } catch {
+      // optional
+    }
+
+    const engine = new ParallelCompareEngine(undefined, mcpManager);
+    console.log(`\n⚔️ 병렬 비교 시작 (${models.map((m) => m.toUpperCase()).join(" vs ")})`);
+    console.log(`📝 질문: ${prompt}\n`);
+
+    try {
+      const result = await engine.run(prompt, {
+        models,
+        synthesizeBy: opts.synthesize as ModelId | "none",
+        outputDir: opts.outputDir,
+        dryRun: Boolean(opts.dryRun),
+        timeoutMs: Number(opts.timeout) * 1000,
+        sharedContextServer,
+        onModelComplete: (outcome) => {
+          if (outcome.status === "fulfilled" && outcome.result) {
+            console.log(
+              `✅ [${outcome.model.toUpperCase()}] 완료 (${(outcome.result.durationMs / 1000).toFixed(2)}s)`
+            );
+          } else {
+            console.log(`❌ [${outcome.model.toUpperCase()}] 실패: ${outcome.error}`);
+          }
+        },
+      });
+
+      for (const outcome of result.outcomes) {
+        console.log(`\n━━━ ${outcome.model.toUpperCase()} ━━━`);
+        console.log(outcome.status === "fulfilled" ? outcome.result?.output : `ERROR: ${outcome.error}`);
+      }
+
+      if (result.synthesis) {
+        console.log(`\n🏆 ━━━ 최종 종합 (${result.synthesis.providerName}) ━━━`);
+        console.log(result.synthesis.output);
+      }
+
+      if (result.reportPath) {
+        console.log(`\n📄 비교 리포트 저장됨: ${result.reportPath}\n`);
+      }
+    } finally {
+      await mcpManager.closeAll();
+    }
+  });
+
+program
+  .command("web")
+  .description("브라우저에서 사용할 수 있는 G-C-G-MCP 웹 대시보드 UI를 실행합니다.")
+  .option("-p, --port <number>", "포트 번호", "3333")
+  .option("--host <host>", "바인드 호스트", "127.0.0.1")
+  .action(async (opts) => {
+    const { url } = await startWebDashboard({
+      port: Number(opts.port),
+      host: opts.host,
+    });
+    console.log(`\n⚡ G-C-G-MCP Studio 웹 대시보드 실행 중: ${url}`);
+    console.log("   종료하려면 Ctrl+C를 누르세요.\n");
   });
 
 program
