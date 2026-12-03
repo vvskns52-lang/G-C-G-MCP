@@ -66,10 +66,22 @@ describe("Web Dashboard HTTP server", () => {
           dryRun: true,
         }),
       });
-      expect(cmpRes.status).toBe(200);
-      const cmpData = (await cmpRes.json()) as { outcomes: unknown[]; synthesis?: unknown };
-      expect(cmpData.outcomes).toHaveLength(3);
-      expect(cmpData.synthesis).toBeTruthy();
+      expect(cmpRes.status).toBe(202);
+      const { jobId } = (await cmpRes.json()) as { jobId: string };
+      expect(jobId).toBeTruthy();
+
+      let jobData: { status: string; result?: { outcomes: unknown[]; synthesis?: unknown } } = {
+        status: "running",
+      };
+      for (let i = 0; i < 20; i++) {
+        const pollRes = await fetch(url + "/api/jobs/" + jobId);
+        jobData = (await pollRes.json()) as typeof jobData;
+        if (jobData.status === "completed") break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(jobData.status).toBe("completed");
+      expect(jobData.result?.outcomes).toHaveLength(3);
+      expect(jobData.result?.synthesis).toBeTruthy();
 
       const saveRes = await fetch(url + "/api/mcp/contexts", {
         method: "POST",

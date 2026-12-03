@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
-import { ParallelCompareEngine } from "../pipeline/compare.js";
+import { ParallelCompareEngine, type CompareModelOutcome, type CompareRunResult } from "../pipeline/compare.js";
 import { PipelineEngine } from "../pipeline/engine.js";
 import { getPreset, listPresets } from "../pipeline/presets.js";
+import type { PipelineRunResult, StepExecutionResult } from "../pipeline/types.js";
 import { checkAllProviders, type ModelId } from "../providers/index.js";
 import { getDashboardHtml } from "./dashboard.js";
 
@@ -12,6 +14,19 @@ export interface WebServerOptions {
   host?: string;
   runsDir?: string;
   contextDir?: string;
+}
+
+interface JobState {
+  id: string;
+  type: "pipeline" | "compare";
+  status: "running" | "completed" | "failed";
+  statusMessage: string;
+  startedAt: number;
+  steps?: StepExecutionResult[];
+  outcomes?: CompareModelOutcome[];
+  result?: PipelineRunResult | CompareRunResult;
+  htmlArtifactUrl?: string;
+  error?: string;
 }
 
 function sendJson(res: ServerResponse, statusCode: number, data: unknown): void {
@@ -41,14 +56,33 @@ function sanitizeKey(key: string): string {
   return key.replace(/[^a-zA-Z0-9._-]/g, "_");
 }
 
+/**
+ * Extracts the last fenced ```html ... ``` block (or full <!DOCTYPE html> document) from text.
+ */
+export function extractHtmlBlock(texts: string[]): string | null {
+  for (let i = texts.length - 1; i >= 0; i--) {
+    const text = texts[i];
+    const fencedMatches = [...text.matchAll(/```html\s*\n([\s\S]*?)```/gi)];
+    if (fencedMatches.length > 0) {
+      return fencedMatches[fencedMatches.length - 1][1].trim();
+    }
+    const docMatch = text.match(/<!DOCTYPE html>[\s\S]*<\/html>/i);
+    if (docMatch) {
+      return docMatch[0].trim();
+    }
+  }
+  return null;
+}
+
 export function createWebDashboardServer(options: WebServerOptions = {}): http.Server {
   const runsDir = path.resolve(options.runsDir ?? ".gcg-runs");
   const contextDir = path.resolve(options.contextDir ?? ".gcg-context");
 
   const pipelineEngine = new PipelineEngine();
   const compareEngine = new ParallelCompareEngine();
+  const jobs = new Map<string, JobState>();
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
       const pathname = url.pathname;
@@ -70,11 +104,25 @@ export function createWebDashboardServer(options: WebServerOptions = {}): http.S
         return;
       }
 
+      // Async Job Status Polling
+      if (req.method === "GET" && pathname.startsWith("/api/jobs/")) {
+        const jobId = decodeURIComponent(pathname.slice("/api/jobs/".length));
+        const job = jobs.get(jobId);
+        if (!job) {
+          sendJson(res, 404, { error: "Job not found" });
+          return;
+        }
+        sendJson(res, 200, job);
+        return;
+      }
+
+      // Start Pipeline (async job by default to prevent browser/HTTP timeouts)
       if (req.method === "POST" && pathname === "/api/pipeline/run") {
         const body = await readJsonBody<{
           task?: string;
           presetId?: string;
           dryRun?: boolean;
+          sync?: boolean;
         }>(req);
 
         if (!body.task?.trim()) {
@@ -87,20 +135,66 @@ export function createWebDashboardServer(options: WebServerOptions = {}): http.S
           return;
         }
 
-        const result = await pipelineEngine.run(preset, body.task, {
-          outputDir: runsDir,
-          dryRun: Boolean(body.dryRun),
-        });
-        sendJson(res, 200, result);
+        if (body.sync) {
+          const result = await pipelineEngine.run(preset, body.task, {
+            outputDir: runsDir,
+            dryRun: Boolean(body.dryRun),
+          });
+          sendJson(res, 200, result);
+          return;
+        }
+
+        const jobId = randomUUID();
+        const job: JobState = {
+          id: jobId,
+          type: "pipeline",
+          status: "running",
+          statusMessage: `파이프라인 시작: ${preset.name}`,
+          startedAt: Date.now(),
+          steps: [],
+        };
+        jobs.set(jobId, job);
+
+        void pipelineEngine
+          .run(preset, body.task, {
+            outputDir: runsDir,
+            dryRun: Boolean(body.dryRun),
+            onStepStart: (step, idx, total) => {
+              job.statusMessage = `[${idx + 1}/${total}] ${step.title} (${step.model.toUpperCase()}) 실행 중...`;
+            },
+            onStepComplete: (stepRes) => {
+              job.steps?.push(stepRes);
+            },
+          })
+          .then(async (result) => {
+            job.result = result;
+            const html = extractHtmlBlock(result.steps.map((s) => s.result.output));
+            if (html && result.reportPath) {
+              const htmlPath = path.join(path.dirname(result.reportPath), "output.html");
+              await writeFile(htmlPath, html, "utf8");
+              job.htmlArtifactUrl = `/runs/${encodeURIComponent(result.runId)}/output.html`;
+            }
+            job.status = "completed";
+            job.statusMessage = `완료 (${(result.totalDurationMs / 1000).toFixed(1)}s) — 리포트 저장됨`;
+          })
+          .catch((err) => {
+            job.status = "failed";
+            job.error = err instanceof Error ? err.message : String(err);
+            job.statusMessage = `오류: ${job.error}`;
+          });
+
+        sendJson(res, 202, { jobId });
         return;
       }
 
+      // Start Parallel Compare (async job by default)
       if (req.method === "POST" && pathname === "/api/compare/run") {
         const body = await readJsonBody<{
           prompt?: string;
           models?: ModelId[];
           synthesizeBy?: ModelId | "none";
           dryRun?: boolean;
+          sync?: boolean;
         }>(req);
 
         if (!body.prompt?.trim()) {
@@ -108,14 +202,80 @@ export function createWebDashboardServer(options: WebServerOptions = {}): http.S
           return;
         }
 
-        const result = await compareEngine.run(body.prompt, {
-          models: body.models,
-          synthesizeBy: body.synthesizeBy,
-          outputDir: runsDir,
-          dryRun: Boolean(body.dryRun),
-        });
-        sendJson(res, 200, result);
+        if (body.sync) {
+          const result = await compareEngine.run(body.prompt, {
+            models: body.models,
+            synthesizeBy: body.synthesizeBy,
+            outputDir: runsDir,
+            dryRun: Boolean(body.dryRun),
+          });
+          sendJson(res, 200, result);
+          return;
+        }
+
+        const jobId = randomUUID();
+        const job: JobState = {
+          id: jobId,
+          type: "compare",
+          status: "running",
+          statusMessage: "선택한 모델들을 병렬로 실행 중...",
+          startedAt: Date.now(),
+          outcomes: [],
+        };
+        jobs.set(jobId, job);
+
+        void compareEngine
+          .run(body.prompt, {
+            models: body.models,
+            synthesizeBy: body.synthesizeBy,
+            outputDir: runsDir,
+            dryRun: Boolean(body.dryRun),
+            onModelComplete: (outcome) => {
+              job.outcomes?.push(outcome);
+              job.statusMessage = `${outcome.model.toUpperCase()} 완료 (${job.outcomes?.length ?? 0}/${body.models?.length ?? 3})...`;
+            },
+          })
+          .then(async (result) => {
+            job.result = result;
+            const texts = [
+              ...result.outcomes.map((o) => o.result?.output ?? ""),
+              result.synthesis?.output ?? "",
+            ];
+            const html = extractHtmlBlock(texts);
+            if (html && result.reportPath) {
+              const htmlPath = path.join(path.dirname(result.reportPath), "output.html");
+              await writeFile(htmlPath, html, "utf8");
+              job.htmlArtifactUrl = `/runs/${encodeURIComponent(result.runId)}/output.html`;
+            }
+            job.status = "completed";
+            job.statusMessage = `완료 (${(result.totalDurationMs / 1000).toFixed(1)}s) — 리포트 저장됨`;
+          })
+          .catch((err) => {
+            job.status = "failed";
+            job.error = err instanceof Error ? err.message : String(err);
+            job.statusMessage = `오류: ${job.error}`;
+          });
+
+        sendJson(res, 202, { jobId });
         return;
+      }
+
+      // Serve extracted HTML artifact preview directly in browser
+      if (req.method === "GET" && pathname.startsWith("/runs/") && pathname.endsWith("/output.html")) {
+        const parts = pathname.split("/").filter(Boolean);
+        if (parts.length === 3) {
+          const runId = sanitizeKey(decodeURIComponent(parts[1]));
+          const htmlPath = path.join(runsDir, runId, "output.html");
+          try {
+            const html = await readFile(htmlPath, "utf8");
+            res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+            res.end(html);
+            return;
+          } catch {
+            sendJson(res, 404, { error: "output.html not found" });
+            return;
+          }
+        }
       }
 
       // MCP Shared Context browser API
@@ -215,9 +375,20 @@ export function createWebDashboardServer(options: WebServerOptions = {}): http.S
       if (req.method === "GET" && pathname.startsWith("/api/runs/")) {
         const runId = sanitizeKey(decodeURIComponent(pathname.slice("/api/runs/".length)));
         const reportPath = path.join(runsDir, runId, "report.md");
+        let hasHtml = false;
+        try {
+          await readFile(path.join(runsDir, runId, "output.html"), "utf8");
+          hasHtml = true;
+        } catch {
+          hasHtml = false;
+        }
         try {
           const report = await readFile(reportPath, "utf8");
-          sendJson(res, 200, { runId, report });
+          sendJson(res, 200, {
+            runId,
+            report,
+            htmlArtifactUrl: hasHtml ? `/runs/${encodeURIComponent(runId)}/output.html` : undefined,
+          });
         } catch {
           sendJson(res, 404, { error: "Report not found" });
         }
@@ -229,9 +400,15 @@ export function createWebDashboardServer(options: WebServerOptions = {}): http.S
       sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
     }
   });
+
+  // Disable request timeout for long-running sync requests
+  server.requestTimeout = 0;
+  return server;
 }
 
-export function startWebDashboard(options: WebServerOptions = {}): Promise<{ url: string; server: http.Server }> {
+export function startWebDashboard(
+  options: WebServerOptions = {}
+): Promise<{ url: string; server: http.Server }> {
   const port = options.port ?? 3333;
   const host = options.host ?? "127.0.0.1";
   const server = createWebDashboardServer(options);

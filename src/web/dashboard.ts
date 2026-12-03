@@ -409,6 +409,31 @@ export function getDashboardHtml(): string {
       ).join("");
     }
 
+    function renderHtmlBanner(htmlUrl) {
+      if (!htmlUrl) return "";
+      return \`
+        <div class="card" style="border-color: var(--gpt); display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+          <span>🎉 <strong>HTML 결과물 파일이 자동 추출되었습니다!</strong></span>
+          <div style="display:flex; gap:8px;">
+            <a class="btn-primary" href="\${htmlUrl}" target="_blank" style="text-decoration:none;">🌐 새 탭에서 미리보기</a>
+            <a class="btn-secondary" href="\${htmlUrl}" download="output.html" style="text-decoration:none;">⬇️ output.html 다운로드</a>
+          </div>
+        </div>
+      \`;
+    }
+
+    async function pollJob(jobId, onUpdate) {
+      while (true) {
+        const res = await fetch("/api/jobs/" + encodeURIComponent(jobId));
+        if (!res.ok) throw new Error("작업 상태를 불러오지 못했습니다.");
+        const job = await res.json();
+        onUpdate(job);
+        if (job.status === "completed") return job;
+        if (job.status === "failed") throw new Error(job.error || "실행 실패");
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
+
     // Parallel Compare
     document.getElementById("runCompareBtn").addEventListener("click", async () => {
       const prompt = document.getElementById("comparePrompt").value.trim();
@@ -420,21 +445,41 @@ export function getDashboardHtml(): string {
 
       const btn = document.getElementById("runCompareBtn");
       const status = document.getElementById("compareStatus");
+      const synthArea = document.getElementById("compareSynthesisArea");
+      const grid = document.getElementById("compareResults");
       btn.disabled = true;
-      status.textContent = "세 모델 병렬 실행 중...";
+      synthArea.innerHTML = "";
+      grid.innerHTML = "";
+      status.textContent = "세 모델 병렬 실행 요청 중...";
 
       try {
-        const res = await fetch("/api/compare/run", {
+        const startRes = await fetch("/api/compare/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ prompt, models, synthesizeBy, dryRun }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "실행 실패");
+        const startData = await startRes.json();
+        if (!startRes.ok) throw new Error(startData.error || "실행 실패");
 
-        const synthArea = document.getElementById("compareSynthesisArea");
+        const finalJob = await pollJob(startData.jobId, (job) => {
+          const elapsed = ((Date.now() - job.startedAt) / 1000).toFixed(0);
+          status.textContent = \`\${job.statusMessage} (\${elapsed}초 경과)\`;
+          const outcomes = job.result ? job.result.outcomes : (job.outcomes || []);
+          grid.innerHTML = outcomes.map((o) => \`
+            <div class="model-card \${escapeHtml(o.model)}">
+              <div class="model-header">
+                <span>\${escapeHtml(o.result ? o.result.providerName : o.model.toUpperCase())}</span>
+                <span class="tag">\${o.status === "fulfilled" ? (o.result.durationMs / 1000).toFixed(2) + "s" : "ERROR"}</span>
+              </div>
+              <pre class="output">\${escapeHtml(o.status === "fulfilled" ? o.result.output : o.error)}</pre>
+            </div>
+          \`).join("");
+        });
+
+        const data = finalJob.result;
+        let synthHtml = renderHtmlBanner(finalJob.htmlArtifactUrl);
         if (data.synthesis) {
-          synthArea.innerHTML = \`
+          synthHtml += \`
             <div class="card" style="border-color: var(--accent);">
               <div class="model-header">
                 <span>🏆 최종 종합 결론 (\${escapeHtml(data.synthesis.providerName)})</span>
@@ -443,22 +488,9 @@ export function getDashboardHtml(): string {
               <pre class="output">\${escapeHtml(data.synthesis.output)}</pre>
             </div>
           \`;
-        } else {
-          synthArea.innerHTML = "";
         }
-
-        const grid = document.getElementById("compareResults");
-        grid.innerHTML = data.outcomes.map((o) => \`
-          <div class="model-card \${escapeHtml(o.model)}">
-            <div class="model-header">
-              <span>\${escapeHtml(o.result ? o.result.providerName : o.model.toUpperCase())}</span>
-              <span class="tag">\${o.status === "fulfilled" ? (o.result.durationMs / 1000).toFixed(2) + "s" : "ERROR"}</span>
-            </div>
-            <pre class="output">\${escapeHtml(o.status === "fulfilled" ? o.result.output : o.error)}</pre>
-          </div>
-        \`).join("");
-
-        status.textContent = \`완료 (\${(data.totalDurationMs / 1000).toFixed(2)}s) — 리포트 저장됨\`;
+        synthArea.innerHTML = synthHtml;
+        status.textContent = finalJob.statusMessage;
       } catch (err) {
         status.textContent = "오류: " + err.message;
       } finally {
@@ -475,30 +507,36 @@ export function getDashboardHtml(): string {
 
       const btn = document.getElementById("runPipelineBtn");
       const status = document.getElementById("pipelineStatus");
+      const container = document.getElementById("pipelineResults");
       btn.disabled = true;
-      status.textContent = "파이프라인 순차 실행 중...";
+      container.innerHTML = "";
+      status.textContent = "파이프라인 실행 요청 중...";
 
       try {
-        const res = await fetch("/api/pipeline/run", {
+        const startRes = await fetch("/api/pipeline/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ task, presetId, dryRun }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "실행 실패");
+        const startData = await startRes.json();
+        if (!startRes.ok) throw new Error(startData.error || "실행 실패");
 
-        const container = document.getElementById("pipelineResults");
-        container.innerHTML = data.steps.map((s, idx) => \`
-          <div class="model-card \${escapeHtml(s.step.model)}" style="margin-bottom:14px;">
-            <div class="model-header">
-              <span>Step \${idx + 1}. \${escapeHtml(s.step.title)} — \${escapeHtml(s.result.providerName)}</span>
-              <span class="tag">\${(s.result.durationMs / 1000).toFixed(2)}s</span>
+        const finalJob = await pollJob(startData.jobId, (job) => {
+          const elapsed = ((Date.now() - job.startedAt) / 1000).toFixed(0);
+          status.textContent = \`\${job.statusMessage} (\${elapsed}초 경과)\`;
+          const steps = job.result ? job.result.steps : (job.steps || []);
+          container.innerHTML = renderHtmlBanner(job.htmlArtifactUrl) + steps.map((s, idx) => \`
+            <div class="model-card \${escapeHtml(s.step.model)}" style="margin-bottom:14px;">
+              <div class="model-header">
+                <span>Step \${idx + 1}. \${escapeHtml(s.step.title)} — \${escapeHtml(s.result.providerName)}</span>
+                <span class="tag">\${(s.result.durationMs / 1000).toFixed(2)}s</span>
+              </div>
+              <pre class="output">\${escapeHtml(s.result.output)}</pre>
             </div>
-            <pre class="output">\${escapeHtml(s.result.output)}</pre>
-          </div>
-        \`).join("");
+          \`).join("");
+        });
 
-        status.textContent = \`완료 (\${(data.totalDurationMs / 1000).toFixed(2)}s) — 리포트 저장됨\`;
+        status.textContent = finalJob.statusMessage;
       } catch (err) {
         status.textContent = "오류: " + err.message;
       } finally {
