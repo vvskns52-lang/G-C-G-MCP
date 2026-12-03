@@ -12,7 +12,7 @@ export class ClaudeCliProvider implements ModelProvider {
     const extraArgs = process.env.GCG_CLAUDE_ARGS
       ? process.env.GCG_CLAUDE_ARGS.split(" ").filter(Boolean)
       : [];
-    const args = ["-p", "--output-format", "text", ...extraArgs];
+    const args = ["-p", "--output-format", "text", "--permission-mode", "dontAsk", ...extraArgs];
     const commandStr = `${this.binary} ${args.join(" ")}`;
 
     if (options.dryRun) {

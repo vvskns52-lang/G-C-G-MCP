@@ -48,7 +48,9 @@ export function runCliCommand(options: SpawnCommandOptions): Promise<SpawnComman
       if (!settled) {
         settled = true;
         child.kill("SIGTERM");
-        reject(new Error(`Command "${command}" timed out after ${timeoutMs}ms`));
+        const detail = (stderr || stdout).trim().slice(-300);
+        const suffix = detail ? ` | output: ${detail}` : "";
+        reject(new Error(`Command "${command}" timed out after ${timeoutMs}ms${suffix}`));
       }
     }, timeoutMs);
 
