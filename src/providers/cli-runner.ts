@@ -37,6 +37,7 @@ export function runCliCommand(options: SpawnCommandOptions): Promise<SpawnComman
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
+      shell: process.platform === "win32",
     });
 
     let stdout = "";
@@ -109,11 +110,11 @@ export async function checkBinaryVersion(
     const result = await runCliCommand({
       command: binary,
       args: ["--version"],
-      timeoutMs: 5000,
+      timeoutMs: 15000,
     });
     const combined = (result.stdout || result.stderr).split("\n")[0]?.trim();
     return {
-      available: result.exitCode === 0 || Boolean(combined),
+      available: result.exitCode === 0 && Boolean(combined),
       version: combined || undefined,
     };
   } catch {

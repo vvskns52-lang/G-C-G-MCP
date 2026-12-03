@@ -12,8 +12,8 @@ export class GeminiCliProvider implements ModelProvider {
     const extraArgs = process.env.GCG_GEMINI_ARGS
       ? process.env.GCG_GEMINI_ARGS.split(" ").filter(Boolean)
       : [];
-    const args = ["-p", fullPrompt, ...extraArgs];
-    const commandStr = `${this.binary} -p "<prompt>"${extraArgs.length ? " " + extraArgs.join(" ") : ""}`;
+    const args = [...extraArgs];
+    const commandStr = `${this.binary}${extraArgs.length ? " " + extraArgs.join(" ") : ""} <stdin>`;
 
     if (options.dryRun) {
       const mockOutput = [
@@ -37,6 +37,7 @@ export class GeminiCliProvider implements ModelProvider {
     const result = await runCliCommand({
       command: this.binary,
       args,
+      stdin: fullPrompt,
       cwd: options.cwd,
       timeoutMs: options.timeoutMs,
       onStdout: options.onChunk,
